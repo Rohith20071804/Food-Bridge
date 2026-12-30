@@ -1,6 +1,9 @@
 require('dotenv').config();
 const fs = require('node:fs');
 const path = require('node:path');
+if (!process.env.DATABASE_URL) {
+  process.env.DATABASE_URL = `file:${path.join(__dirname, '..', 'prisma', 'dev.db')}`;
+}
 const express = require('express');
 const cors = require('cors');
 const { UPLOAD_DIR } = require('./middleware/upload');
