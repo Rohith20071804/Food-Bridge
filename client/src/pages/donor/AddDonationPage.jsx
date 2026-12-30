@@ -41,8 +41,10 @@ export default function AddDonationPage() {
     specialInstructions: '',
   });
   const [photo, setPhoto] = useState(null);
+  const [photoSource, setPhotoSource] = useState('Uploaded photo');
   const [gpsStatus, setGpsStatus] = useState('');
   const [error, setError] = useState('');
+  const [reviewNotice, setReviewNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const captureGps = () => {
@@ -81,10 +83,13 @@ export default function AddDonationPage() {
 
   const submitDonation = async (isDraft) => {
     setError('');
+    setReviewNotice('');
     if (!form.foodName.trim()) return setError('Please enter the name of the food.');
     if (!form.quantity.trim()) return setError('Please enter the quantity.');
+    if (!form.preparedAt) return setError('Please enter the food preparation time.');
     if (!form.safeToEatUntil) return setError('Please tell us until when the food is safe to eat.');
     if (!form.pickupAddress.trim()) return setError('Please add a pickup address.');
+    if (!isDraft && !photo) return setError('Please capture a live photo or upload a photo of the food.');
 
     if (form.pickupWindowEnd && new Date(form.pickupWindowEnd) > new Date(form.safeToEatUntil)) {
       return setError("The pickup time must be before the food's safe-to-eat time.");
@@ -100,11 +105,16 @@ export default function AddDonationPage() {
     });
     fd.append('safetyChecklistConfirmed', 'true');
     fd.append('isDraft', String(isDraft));
+    fd.append('photoSource', photoSource);
     if (photo) fd.append('photo', photo);
 
     setSubmitting(true);
     try {
       const res = await apiRequest('/api/donor/donations', { method: 'POST', body: fd });
+      if (res.pendingReview) {
+        setReviewNotice(res.message || 'Your post was sent for NGO photo review before volunteers are alerted.');
+        return;
+      }
       navigate('/donor/donations', { state: { flash: res.message } });
     } catch (err) {
       setError(err.message || 'We could not submit your donation. Please try again.');
@@ -154,23 +164,38 @@ export default function AddDonationPage() {
       ) : (
         <form onSubmit={(e) => { e.preventDefault(); submitDonation(false); }} className="card-surface p-6 sm:p-8 space-y-5" noValidate>
           <FoodCameraScanner
-            onApplyScan={(scan, file) => {
-              setForm((prev) => ({
-                ...prev,
-                foodName: scan.foodName ? scan.foodName : prev.foodName,
-                foodCategory: scan.foodCategory || prev.foodCategory,
-                foodType: scan.foodType || prev.foodType,
-                storageCondition: scan.storageCondition || prev.storageCondition,
-                allergens: Array.isArray(scan.allergens) ? scan.allergens : prev.allergens,
-                preparedAt: scan.preparedAt || prev.preparedAt,
-                pickupWindowStart: scan.pickupWindowStart || prev.pickupWindowStart,
-                pickupWindowEnd: scan.pickupWindowEnd || prev.pickupWindowEnd,
-                safeToEatUntil: scan.safeToEatUntil || prev.safeToEatUntil,
-              }));
+            onApplyScan={(scan, file, sourceLabel) => {
+              if (scan && Object.keys(scan).length > 0) {
+                setForm((prev) => ({
+                  ...prev,
+                  foodCategory: scan.foodCategory || prev.foodCategory,
+                  foodType: scan.foodType || prev.foodType,
+                  storageCondition: scan.storageCondition || prev.storageCondition,
+                  allergens: Array.isArray(scan.allergens) ? scan.allergens : prev.allergens,
+                  preparedAt: scan.preparedAt || prev.preparedAt,
+                  pickupWindowStart: scan.pickupWindowStart || prev.pickupWindowStart,
+                  pickupWindowEnd: scan.pickupWindowEnd || prev.pickupWindowEnd,
+                  safeToEatUntil: scan.safeToEatUntil || prev.safeToEatUntil,
+                }));
+              }
               if (file) setPhoto(file);
+              if (sourceLabel) setPhotoSource(sourceLabel);
             }}
           />
           {error && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-3.5 text-sm text-red-800">{error}</div>}
+          {reviewNotice && (
+            <div role="status" className="rounded-xl bg-warm-50 border border-warm-500/40 p-4 text-sm text-warm-800 space-y-2">
+              <p className="font-semibold">Pending NGO Review</p>
+              <p>{reviewNotice}</p>
+              <button
+                type="button"
+                onClick={() => navigate('/donor/donations')}
+                className="btn-secondary text-xs px-3 py-1.5 min-h-[34px]"
+              >
+                View My Donations
+              </button>
+            </div>
+          )}
 
           <div>
             <label htmlFor="food-name" className="block text-sm font-semibold text-stone-800">Food name</label>
@@ -249,7 +274,12 @@ export default function AddDonationPage() {
 
           <div>
             <label htmlFor="food-photo" className="block text-sm font-semibold text-stone-800">Photo (optional)</label>
-            <input id="food-photo" type="file" accept=".jpg,.jpeg,.png,.pdf" className="mt-1 block w-full text-sm text-stone-700 file:mr-3 file:rounded-xl file:border-0 file:bg-brand-50 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-brand-800" onChange={(e) => setPhoto(e.target.files?.[0] || null)} />
+            <input id="food-photo" type="file" accept=".jpg,.jpeg,.png,.pdf" className="mt-1 block w-full text-sm text-stone-700 file:mr-3 file:rounded-xl file:border-0 file:bg-brand-50 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-brand-800" onChange={(e) => { setPhoto(e.target.files?.[0] || null); setPhotoSource('Uploaded photo'); }} />
+            {photo && (
+              <p className="mt-1 text-xs font-semibold text-brand-700">
+                ✓ Attached ({photoSource}): {photo.name}
+              </p>
+            )}
             <p className="mt-1 text-xs text-stone-500">Add a clear photo of the food. Do not include faces.</p>
           </div>
 

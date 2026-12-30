@@ -11,11 +11,16 @@ const LanguageContext = createContext({
 export const SUPPORTED_LANGUAGES = [
   { code: 'en', label: 'English' },
   { code: 'hi', label: 'हिन्दी (Hindi)' },
-  { code: 'es', label: 'Español (Spanish)' },
-  { code: 'fr', label: 'Français (French)' },
-  { code: 'ta', label: 'தமிழ் (Tamil)' },
   { code: 'kn', label: 'ಕನ್ನಡ (Kannada)' },
-  { code: 'ar', label: 'العربية (Arabic)' },
+  { code: 'ta', label: 'தமிழ் (Tamil)' },
+  { code: 'te', label: 'తెలుగు (Telugu)' },
+  { code: 'ml', label: 'മലയാളം (Malayalam)' },
+  { code: 'mr', label: 'मराठी (Marathi)' },
+  { code: 'bn', label: 'বাংলা (Bengali)' },
+  { code: 'gu', label: 'ગુજરાતી (Gujarati)' },
+  { code: 'pa', label: 'ਪੰਜਾਬੀ (Punjabi)' },
+  { code: 'or', label: 'ଓଡ଼ିଆ (Odia)' },
+  { code: 'ur', label: 'اردو (Urdu)' },
 ];
 
 const originalTextMap = new WeakMap();
@@ -69,7 +74,7 @@ export function LanguageProvider({ children }) {
     isApplyingRef.current = true;
 
     try {
-      document.documentElement.dir = targetLang === 'ar' ? 'rtl' : 'ltr';
+      document.documentElement.dir = targetLang === 'ur' ? 'rtl' : 'ltr';
       const nodes = collectTextNodes();
 
       if (targetLang === 'en') {

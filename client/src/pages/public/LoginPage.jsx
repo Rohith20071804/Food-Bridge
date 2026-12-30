@@ -9,12 +9,13 @@ const ROLE_HOME = {
   donor: '/donor/dashboard',
   ngo: '/ngo/dashboard',
   recipient: '/recipient/dashboard',
+  composter: '/composter/dashboard',
   admin: '/admin/overview',
 };
 
 export default function LoginPage() {
   const [searchParams] = useSearchParams();
-  const initialRole = ['donor', 'ngo', 'recipient', 'admin'].includes(searchParams.get('role'))
+  const initialRole = ['donor', 'ngo', 'recipient', 'composter', 'admin'].includes(searchParams.get('role'))
     ? searchParams.get('role')
     : 'donor';
 
@@ -139,6 +140,7 @@ export default function LoginPage() {
                 <option value="donor">Donor</option>
                 <option value="ngo">NGO</option>
                 <option value="recipient">Recipient</option>
+                <option value="composter">Composter</option>
                 <option value="admin">Administrator</option>
               </select>
             </div>
@@ -179,11 +181,12 @@ export default function LoginPage() {
 
             <div className="pt-3 border-t border-stone-200 space-y-2">
               <div className="text-xs font-semibold text-stone-500">Quick Demo Fill:</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {[
                   { label: 'Donor', r: 'donor', e: 'sample.donor1@example.com', p: 'Demo1234', c: '' },
                   { label: 'NGO', r: 'ngo', e: 'sample.ngo1@example.com', p: 'Demo1234', c: '' },
                   { label: 'Recipient', r: 'recipient', e: 'asha.k@example.com', p: 'Demo1234', c: '' },
+                  { label: 'Composter', r: 'composter', e: 'sample.composter@example.com', p: 'Demo1234', c: '' },
                   { label: 'Admin', r: 'admin', e: 'admin@foodbridge.demo', p: 'Admin1234', c: 'FB-ADMIN-2026' },
                 ].map((d) => (
                   <button
@@ -230,6 +233,8 @@ export default function LoginPage() {
           <Link to="/register/ngo" className="font-semibold text-brand-700 hover:underline">NGO</Link>
           {' | '}
           <Link to="/register/recipient" className="font-semibold text-brand-700 hover:underline">Recipient</Link>
+          {' | '}
+          <Link to="/register/composter" className="font-semibold text-brand-700 hover:underline">Composter</Link>
         </div>
         </div>
       </div>

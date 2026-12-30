@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { Bell, LogOut, Menu, X } from 'lucide-react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowLeft, Bell, LogOut, Menu, X } from 'lucide-react';
 import BridgeLogo from './BridgeLogo';
 import LanguageSwitcher from './LanguageSwitcher';
 import { useAuth } from '../context/AuthContext';
@@ -19,6 +19,7 @@ const ROLE_MENUS = {
   ngo: [
     { to: '/ngo/dashboard', label: 'Dashboard' },
     { to: '/ngo/donations', label: 'Available Donations' },
+    { to: '/ngo/review', label: 'Photo Review' },
     { to: '/ngo/pickups', label: 'My Pickups' },
     { to: '/ngo/requests', label: 'Recipient Requests' },
     { to: '/track', label: 'Tracking' },
@@ -31,6 +32,11 @@ const ROLE_MENUS = {
     { to: '/recipient/requests', label: 'My Requests' },
     { to: '/recipient/nearby-help', label: 'Nearby Help' },
     { to: '/recipient/profile', label: 'Profile' },
+    { to: '/faq', label: 'Help' },
+  ],
+  composter: [
+    { to: '/composter/dashboard', label: 'Dashboard' },
+    { to: '/composting', label: 'Composting Hub' },
     { to: '/faq', label: 'Help' },
   ],
   admin: [
@@ -57,6 +63,7 @@ const PUBLIC_MENU = [
 export default function Layout({ children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -249,6 +256,19 @@ export default function Layout({ children }) {
       </header>
 
       <main id="main-content" className="flex-1">
+        {location.pathname !== '/' && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+            <button
+              type="button"
+              onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+              aria-label="Go back"
+              className="btn-secondary text-xs px-3.5 py-2 min-h-[38px]"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Back
+            </button>
+          </div>
+        )}
         {children}
       </main>
 

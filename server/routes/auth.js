@@ -341,6 +341,65 @@ router.post('/register/recipient', async (req, res) => {
   }
 });
 
+// POST /api/auth/register/composter
+router.post('/register/composter', async (req, res) => {
+  try {
+    const { fullName, email, phone, area, pinCode, address, password, confirmPassword } = req.body || {};
+    if (!fullName || !fullName.trim()) {
+      return res.status(400).json({ error: 'Please enter your composter or organization name.' });
+    }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (!isValidPhone(phone)) {
+      return res.status(400).json({ error: 'Please enter a valid mobile number.' });
+    }
+    if (!password || password.length < 8 || !isValidPassword(password)) {
+      return res.status(400).json({ error: 'Use at least 8 characters with letters and numbers.' });
+    }
+    if (password !== confirmPassword) {
+      return res.status(400).json({ error: 'Passwords do not match. Please try again.' });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (existing) {
+      return res.status(409).json({ error: 'This email is already registered. Try logging in instead.' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const user = await prisma.user.create({
+      data: {
+        role: 'composter',
+        email: normalizedEmail,
+        passwordHash,
+        fullName: fullName.trim(),
+        phone: phone.trim(),
+        address: (address || area || '').trim(),
+        area: (area || '').trim(),
+        pinCode: (pinCode || '').trim(),
+        status: 'active',
+      },
+    });
+
+    await createNotification({
+      userId: user.id,
+      title: 'Welcome to FoodBridge Composting!',
+      message: 'Your composter account is ready. You will be alerted when expired food needs pickup.',
+    });
+
+    const token = signToken(user, false);
+    return res.status(201).json({
+      message: 'Your composter account is ready.',
+      token,
+      user: sanitizeUser(user),
+    });
+  } catch (err) {
+    console.error('Composter register error:', err);
+    return res.status(500).json({ error: 'Could not register composter account.' });
+  }
+});
+
 // POST /api/auth/login
 router.post('/login', loginLimiter, async (req, res) => {
   try {
@@ -373,7 +432,7 @@ router.post('/login', loginLimiter, async (req, res) => {
     }
 
     if (role && user.role !== role) {
-      const roleLabels = { donor: 'Donor', ngo: 'NGO', recipient: 'Recipient', admin: 'Administrator' };
+      const roleLabels = { donor: 'Donor', ngo: 'NGO', recipient: 'Recipient', composter: 'Composter', admin: 'Administrator' };
       return res.status(400).json({
         error: `This email belongs to a ${roleLabels[user.role] || user.role} account. Please select "${roleLabels[user.role] || user.role}" in the "I am a" dropdown.`,
       });

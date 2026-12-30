@@ -13,6 +13,96 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 
+async function inspectUploadedImage(file, imgWidth, imgHeight) {
+  const name = String(file?.name || '').toLowerCase();
+  const snapNamePatterns = ['snapchat', 'snap-', 'snap_', 'sc_'];
+  const snapchatMarkers = snapNamePatterns.filter((kw) => name.includes(kw));
+
+  const isWhatsApp = /whatsapp|wa\d{4}|img-\d{8}-wa/i.test(name);
+
+  const aiOrWebPatterns = [
+    'midjourney', 'dalle', 'dall-e', 'stable', 'firefly', 'chatgpt', 'openai',
+    'gemini', 'imagen', 'ai-generated', 'ai_generated', 'ai_', 'ai-', 'generated',
+    'google', 'encrypted-tbn', 'download', 'images', 'shutterstock', 'istock',
+    'getty', 'alamy', 'freepik', 'unsplash', 'pexels', 'pixabay', 'dreamstime',
+    '123rf', 'depositphotos', 'vecteezy', 'stock', 'screenshot', 'screen shot',
+  ];
+  const aiMarkers = aiOrWebPatterns.filter((kw) => name.includes(kw));
+
+  let hasCameraExif = false;
+
+  try {
+    const slice = await file.slice(0, 131072).arrayBuffer();
+    const bytes = new Uint8Array(slice);
+    const ascii = new TextDecoder('latin1').decode(bytes);
+    const lowerAscii = ascii.toLowerCase();
+
+    const hasExifHeader = ascii.includes('Exif\0\0');
+    const hasExifDate = /\b20[12]\d[:\-]\d{2}[:\-]\d{2}\s+\d{2}:\d{2}:\d{2}/.test(ascii);
+    const hasCameraTag = /(apple|iphone|ipad|samsung|pixel|xiaomi|redmi|oneplus|vivo|oppo|realme|motorola|sony|canon|nikon|fujifilm|huawei|nokia|sm-|moto |make|model)/i.test(ascii);
+    if (hasExifHeader && (hasExifDate || hasCameraTag)) {
+      hasCameraExif = true;
+    }
+
+    ['snapchat', 'snap inc', 'com.snapchat'].forEach((sig) => {
+      if (lowerAscii.includes(sig) && !snapchatMarkers.includes(sig)) {
+        snapchatMarkers.push(sig);
+      }
+    });
+
+    const aiSignatures = [
+      'midjourney', 'dall-e', 'dall·e', 'stable diffusion', 'comfyui', 'automatic1111',
+      'firefly', 'adobe firefly', 'imagen', 'c2pa', 'trainedalgorithmicmedia',
+      'dreamstudio', 'leonardo.ai', 'bing image creator', 'openai', 'chatgpt',
+      'google ai', 'generative', 'ai generated', 'photoshop', 'canva',
+    ];
+    aiSignatures.forEach((sig) => {
+      if (lowerAscii.includes(sig) && !aiMarkers.includes(sig)) {
+        aiMarkers.push(sig);
+      }
+    });
+  } catch {
+    // Ignore binary inspection errors
+  }
+
+  const aiDimensions = [
+    [512, 512], [768, 768], [1024, 1024], [1024, 1792], [1792, 1024],
+    [896, 1152], [1152, 896], [1344, 768], [768, 1344],
+    [1024, 1536], [1536, 1024], [1408, 768], [768, 1408],
+  ];
+  const isExactAiDimension = aiDimensions.some(([w, h]) => w === imgWidth && h === imgHeight);
+
+  return {
+    isLiveCapture: false,
+    hasCameraExif,
+    isWhatsApp,
+    snapchatMarkers,
+    aiMarkers,
+    isExactAiDimension,
+    width: imgWidth,
+    height: imgHeight,
+    fileName: file?.name || '',
+  };
+}
+
+let mobileNetPromise = null;
+async function classifyWithMobileNet(canvas) {
+  try {
+    if (!mobileNetPromise) {
+      mobileNetPromise = (async () => {
+        const tf = await import('@tensorflow/tfjs');
+        await tf.ready();
+        const mobilenet = await import('@tensorflow-models/mobilenet');
+        return mobilenet.load({ version: 2, alpha: 1.0 });
+      })();
+    }
+    const model = await mobileNetPromise;
+    return await model.classify(canvas, 5);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Samples pixels from a downscaled canvas to compute real color & texture metrics
  * for food detection and freshness estimation.
@@ -35,6 +125,7 @@ function analyzeCanvasVisuals(sourceCanvas) {
   let skinTone = 0;
   let darkSpoil = 0;
   let dullGray = 0;
+  let neutralBg = 0;
   let nonFoodCool = 0;
   let textureDiffSum = 0;
 
@@ -64,8 +155,11 @@ function analyzeCanvasVisuals(sourceCanvas) {
       if (hue < 0) hue += 360;
     }
 
-    // Human skin tone range (narrow hue 6-36, moderate saturation)
-    if (hue >= 6 && hue <= 36 && s >= 0.16 && s <= 0.58 && v >= 0.28 && v <= 0.92) skinTone++;
+    // Wide human skin tone range
+    if (hue >= 0 && hue <= 42 && s >= 0.12 && s <= 0.65 && v >= 0.15 && v <= 0.95) skinTone++;
+    // Neutral white/gray walls, ceilings, shirts
+    if (s < 0.14 && v >= 0.16) neutralBg++;
+
     // Fresh leafy / produce green
     if (hue >= 70 && hue <= 165 && s > 0.2 && v > 0.2) freshGreen++;
     // Warm cooked / bread / fruit / curry / golden tones
@@ -100,6 +194,7 @@ function analyzeCanvasVisuals(sourceCanvas) {
     skinToneRatio: Number((skinTone / total).toFixed(3)),
     darkSpoilRatio: Number((darkSpoil / total).toFixed(3)),
     dullGrayRatio: Number((dullGray / total).toFixed(3)),
+    neutralBgRatio: Number((neutralBg / total).toFixed(3)),
     nonFoodCoolRatio: Number((nonFoodCool / total).toFixed(3)),
   };
 }
@@ -114,6 +209,8 @@ export default function FoodCameraScanner({ onApplyScan }) {
   const [capturedFile, setCapturedFile] = useState(null);
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState(null);
+  const [photoSource, setPhotoSource] = useState('Live photo');
+  const [applied, setApplied] = useState(false);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -151,13 +248,14 @@ export default function FoodCameraScanner({ onApplyScan }) {
     }
   };
 
-  const runAiScan = async (dataUrl, fileObj, fileName = '', visualMetrics = null) => {
+  const runAiScan = async (dataUrl, fileObj, fileName = '', visualMetrics = null, authenticity = null) => {
     setScanning(true);
     setCameraError('');
+    setApplied(false);
     try {
       const result = await apiRequest('/api/ai/scan-food', {
         method: 'POST',
-        body: JSON.stringify({ imageBase64: dataUrl, fileName, visualMetrics }),
+        body: JSON.stringify({ imageBase64: dataUrl, fileName, visualMetrics, authenticity }),
       });
       setScanResult(result);
       setCapturedFile(fileObj);
@@ -178,6 +276,12 @@ export default function FoodCameraScanner({ onApplyScan }) {
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
     const visualMetrics = analyzeCanvasVisuals(canvas);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    setPreviewUrl(dataUrl);
+    setPhotoSource('Live photo');
+    stopCamera();
+    setScanning(true);
+
     if (typeof window.FaceDetector === 'function') {
       try {
         const detector = new window.FaceDetector({ fastMode: true });
@@ -187,16 +291,26 @@ export default function FoodCameraScanner({ onApplyScan }) {
         // Ignore unsupported FaceDetector errors
       }
     }
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    setPreviewUrl(dataUrl);
-    stopCamera();
+    const mlPredictions = await classifyWithMobileNet(canvas);
+    if (mlPredictions) visualMetrics.mlPredictions = mlPredictions;
 
     canvas.toBlob(
       (blob) => {
         const file = blob
           ? new File([blob], `food-scan-${Date.now()}.jpg`, { type: 'image/jpeg' })
           : null;
-        runAiScan(dataUrl, file, 'camera-capture.jpg', visualMetrics);
+        if (file && onApplyScan) {
+          onApplyScan({}, file, 'Live photo');
+        }
+        runAiScan(dataUrl, file, 'camera-capture.jpg', visualMetrics, {
+          isLiveCapture: true,
+          hasCameraExif: true,
+          aiMarkers: [],
+          webDownloadMarkers: [],
+          isExactAiDimension: false,
+          width: canvas.width,
+          height: canvas.height,
+        });
       },
       'image/jpeg',
       0.85
@@ -208,7 +322,11 @@ export default function FoodCameraScanner({ onApplyScan }) {
     if (!file) return;
     setCameraError('');
     setScanResult(null);
+    setPhotoSource('Uploaded photo');
     stopCamera();
+    if (onApplyScan) {
+      onApplyScan({}, file, 'Uploaded photo');
+    }
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -223,6 +341,7 @@ export default function FoodCameraScanner({ onApplyScan }) {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const visualMetrics = analyzeCanvasVisuals(canvas);
+        setScanning(true);
         if (typeof window.FaceDetector === 'function') {
           try {
             const detector = new window.FaceDetector({ fastMode: true });
@@ -232,9 +351,17 @@ export default function FoodCameraScanner({ onApplyScan }) {
             // Ignore unsupported FaceDetector errors
           }
         }
-        runAiScan(dataUrl, file, file.name, visualMetrics);
+        const mlPredictions = await classifyWithMobileNet(canvas);
+        if (mlPredictions) visualMetrics.mlPredictions = mlPredictions;
+        const authenticity = await inspectUploadedImage(file, img.width, img.height);
+        runAiScan(dataUrl, file, file.name, visualMetrics, authenticity);
       };
-      img.onerror = () => runAiScan(dataUrl, file, file.name, null);
+      img.onerror = () => runAiScan(dataUrl, file, file.name, null, {
+        isLiveCapture: false,
+        hasCameraExif: false,
+        aiMarkers: [],
+        webDownloadMarkers: ['unverified'],
+      });
       img.src = dataUrl;
     };
     reader.readAsDataURL(file);
@@ -257,7 +384,7 @@ export default function FoodCameraScanner({ onApplyScan }) {
           <div>
             <h2 className="text-base font-bold text-stone-900">AI Food, Freshness &amp; Timing Scanner</h2>
             <p className="text-xs text-stone-600">
-              Detects whether the image is food, inspects color &amp; texture freshness, and estimates safe-to-eat timing.
+              Use <strong>Open Camera</strong> or upload real camera, WhatsApp, or Google photos (AI-generated &amp; Snapchat photos are blocked).
             </p>
           </div>
         </div>
@@ -333,14 +460,16 @@ export default function FoodCameraScanner({ onApplyScan }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-sm text-stone-900">
-                      {scanResult.isFood
-                        ? (scanResult.foodName || scanResult.detectedVisualType || 'Food Detected')
-                        : 'Not Recognized as Food'}
+                      {!scanResult.isAuthenticPhoto
+                        ? scanResult.freshnessStatus || 'AI / Snapchat Photo Blocked'
+                        : scanResult.isFood
+                          ? (scanResult.foodName || scanResult.detectedVisualType || 'Food Detected')
+                          : 'Not Recognized as Food'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${freshnessBadgeClass}`}>
-                      {scanResult.freshnessStatus} {scanResult.isFood ? `(${scanResult.freshnessScore}%)` : ''}
+                      {scanResult.freshnessStatus} {scanResult.isFood && scanResult.isAuthenticPhoto ? `(${scanResult.freshnessScore}%)` : ''}
                     </span>
                     <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-brand-100 text-brand-800">
                       {scanResult.source}
@@ -348,21 +477,33 @@ export default function FoodCameraScanner({ onApplyScan }) {
                   </div>
                 </div>
 
-                {/* Color & Texture Inspection */}
-                <div className="rounded-lg bg-stone-100 border border-stone-200 p-3 space-y-1.5 text-xs">
-                  <div className="flex items-center gap-1.5 font-semibold text-stone-900">
-                    <Eye className="h-3.5 w-3.5 text-brand-600" aria-hidden="true" />
-                    Color &amp; Texture Analysis
+                {!scanResult.isAuthenticPhoto ? (
+                  <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-800 flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <p className="font-semibold">Fake / AI / Google / Snapchat image detected.</p>
+                      <p className="mt-0.5">{scanResult.authenticityReason || scanResult.timingNote}</p>
+                    </div>
                   </div>
-                  <p className="text-stone-700">
-                    <span className="font-semibold">Color:</span> {scanResult.colorAnalysis}
-                  </p>
-                  <p className="text-stone-700">
-                    <span className="font-semibold">Texture:</span> {scanResult.textureAnalysis}
-                  </p>
-                </div>
+                ) : (
+                  <>
+                    {/* Color & Texture Inspection */}
+                    <div className="rounded-lg bg-stone-100 border border-stone-200 p-3 space-y-1.5 text-xs">
+                      <div className="flex items-center gap-1.5 font-semibold text-stone-900">
+                        <Eye className="h-3.5 w-3.5 text-brand-600" aria-hidden="true" />
+                        Color &amp; Texture Analysis
+                      </div>
+                      <p className="text-stone-700">
+                        <span className="font-semibold">Color:</span> {scanResult.colorAnalysis}
+                      </p>
+                      <p className="text-stone-700">
+                        <span className="font-semibold">Texture:</span> {scanResult.textureAnalysis}
+                      </p>
+                    </div>
+                  </>
+                )}
 
-                {scanResult.isFood ? (
+                {scanResult.isAuthenticPhoto && scanResult.isFood ? (
                   <>
                     <div className="grid grid-cols-2 gap-2 text-xs text-stone-700">
                       <div><span className="font-semibold">Category:</span> {scanResult.foodCategory}</div>
@@ -396,19 +537,28 @@ export default function FoodCameraScanner({ onApplyScan }) {
                           </div>
                         </div>
 
-                        <div className="pt-1 flex flex-wrap gap-2">
+                        <div className="pt-1 flex flex-wrap items-center gap-3">
                           <button
                             type="button"
-                            onClick={() => onApplyScan(scanResult, capturedFile)}
+                            onClick={() => {
+                              onApplyScan(scanResult, capturedFile, photoSource);
+                              setApplied(true);
+                            }}
                             className="btn-primary text-xs px-4 py-2 min-h-[38px]"
                           >
-                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> Apply Freshness &amp; Timing to Form
+                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                            {applied ? 'Applied to Form!' : 'Apply Freshness & Timing to Form'}
                           </button>
+                          {applied && (
+                            <span className="text-xs font-semibold text-brand-700">
+                              ✓ Updated category, storage, timing &amp; photo below. Enter your quantity to submit.
+                            </span>
+                          )}
                         </div>
                       </>
                     )}
                   </>
-                ) : (
+                ) : scanResult.isAuthenticPhoto ? (
                   <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-2.5 text-xs text-red-800 flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                     <div>
@@ -416,7 +566,7 @@ export default function FoodCameraScanner({ onApplyScan }) {
                       <p className="mt-0.5">{scanResult.timingNote}</p>
                     </div>
                   </div>
-                )}
+                ) : null}
               </div>
             )}
           </div>

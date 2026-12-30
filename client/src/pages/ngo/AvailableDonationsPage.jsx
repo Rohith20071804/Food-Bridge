@@ -79,6 +79,20 @@ export default function AvailableDonationsPage() {
     }
   };
 
+  const handleReportFake = async (id) => {
+    setMessage({ type: '', text: '' });
+    try {
+      const res = await apiRequest(`/api/ngo/donations/${id}/report-fake`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Reported as fake post from Available Donations' }),
+      });
+      setMessage({ type: 'success', text: res.message });
+      loadDonations();
+    } catch (err) {
+      setMessage({ type: 'error', text: err.message });
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
       <h1 className="text-3xl font-bold text-stone-900">Available Donations</h1>
@@ -210,7 +224,14 @@ export default function AvailableDonationsPage() {
               {donations.map((d) => (
                 <div key={d.id} className="card-surface p-5 flex flex-col justify-between gap-4">
                   <div>
-                    <span className="text-xs font-bold text-stone-500">{d.code} • {d.foodCategory}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-stone-500">{d.code} • {d.foodCategory}</span>
+                      {d.photoSource && (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-brand-100 text-brand-800">
+                          {d.photoSource}
+                        </span>
+                      )}
+                    </div>
                     <h2 className="mt-1 text-lg font-bold text-stone-900">{d.foodName}</h2>
                     <p className="text-sm text-stone-700 mt-1">{d.quantity} {d.unit} • {d.foodType}</p>
                     <p className="text-xs text-stone-600 mt-2">
@@ -241,6 +262,9 @@ export default function AvailableDonationsPage() {
                       </button>
                     )}
                     <button type="button" onClick={() => handleAccept(d.id)} className="btn-primary flex-1 py-2 text-xs">Accept Donation</button>
+                    <button type="button" onClick={() => handleReportFake(d.id)} className="btn-secondary py-2 px-3 text-xs text-red-700">
+                      Report fake post
+                    </button>
                   </div>
                 </div>
               ))}

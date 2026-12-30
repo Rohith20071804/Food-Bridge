@@ -38,10 +38,10 @@ router.get('/dashboard', async (req, res) => {
     const ngoProfile = req.user.ngoProfile;
     const isApproved = ngoProfile?.verificationStatus === 'approved';
 
-    const [availableCount, pickups, openRequestsCount] = await Promise.all([
+    const [availableCount, pickups, openRequestsCount, reviewQueueCount] = await Promise.all([
       isApproved
         ? prisma.donation.count({
-            where: { isDraft: false, status: 'Pending', safeToEatUntil: { gt: new Date() } },
+            where: { isDraft: false, status: 'Pending', screeningStatus: 'approved', safeToEatUntil: { gt: new Date() } },
           })
         : Promise.resolve(0),
       prisma.donation.findMany({
@@ -50,6 +50,9 @@ router.get('/dashboard', async (req, res) => {
       }),
       isApproved
         ? prisma.recipientRequest.count({ where: { status: 'Request Received' } })
+        : Promise.resolve(0),
+      isApproved
+        ? prisma.donation.count({ where: { isDraft: false, screeningStatus: 'pending_review' } })
         : Promise.resolve(0),
     ]);
 
@@ -67,6 +70,7 @@ router.get('/dashboard', async (req, res) => {
         acceptedPickups,
         completedDeliveries,
         openRecipientRequests: openRequestsCount,
+        pendingPhotoReviews: reviewQueueCount,
       },
     });
   } catch (err) {
@@ -87,6 +91,7 @@ router.get('/donations/available', async (req, res) => {
     const where = {
       isDraft: false,
       status: 'Pending',
+      screeningStatus: 'approved',
       safeToEatUntil: { gt: new Date() },
     };
 
@@ -125,6 +130,9 @@ router.get('/donations/available', async (req, res) => {
         safeToEatUntil: true,
         storageCondition: true,
         allergens: true,
+        photoPath: true,
+        photoSource: true,
+        screeningStatus: true,
         status: true,
       },
     });
@@ -166,6 +174,7 @@ router.post('/donations/:id/accept', async (req, res) => {
         id: req.params.id,
         isDraft: false,
         status: 'Pending',
+        screeningStatus: 'approved',
         safeToEatUntil: { gt: now },
       },
       data: {
@@ -305,6 +314,177 @@ router.post('/donations/:id/status', async (req, res) => {
   } catch (err) {
     console.error('Update donation status error:', err);
     return res.status(500).json({ error: 'Something went wrong on our side. Please try again soon.' });
+  }
+});
+
+// GET /api/ngo/review-queue
+router.get('/review-queue', async (req, res) => {
+  try {
+    const isApproved = req.user.ngoProfile?.verificationStatus === 'approved';
+    if (!isApproved) {
+      return res.json({ approved: false, donations: [] });
+    }
+
+    const donations = await prisma.donation.findMany({
+      where: { isDraft: false, screeningStatus: 'pending_review' },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        donor: { select: { fullName: true, area: true } },
+      },
+    });
+    return res.json({ approved: true, donations });
+  } catch (err) {
+    console.error('NGO review queue error:', err);
+    return res.status(500).json({ error: 'Could not load photo review queue.' });
+  }
+});
+
+// POST /api/ngo/donations/:id/review
+router.post('/donations/:id/review', async (req, res) => {
+  try {
+    if (req.user.ngoProfile?.verificationStatus !== 'approved') {
+      return res.status(403).json({ error: 'You need to be verified before reviewing posts.' });
+    }
+    const { decision, reason } = req.body || {};
+    if (!['approve', 'reject'].includes(decision)) {
+      return res.status(400).json({ error: 'Decision must be approve or reject.' });
+    }
+
+    const donation = await prisma.donation.findUnique({ where: { id: req.params.id } });
+    if (!donation) {
+      return res.status(404).json({ error: 'Donation not found.' });
+    }
+
+    const ngoName = req.user.ngoProfile.ngoName;
+    if (decision === 'approve') {
+      const updated = await prisma.donation.update({
+        where: { id: donation.id },
+        data: {
+          screeningStatus: 'approved',
+          screeningReason: `Approved by ${ngoName}`,
+          status: 'Pending',
+          statusNote: null,
+        },
+      });
+      await createNotification({
+        userId: donation.donorId,
+        title: `Donation ${donation.code} approved`,
+        message: `${ngoName} approved your food photo. Your donation ${donation.code} is now live for volunteers and NGOs.`,
+        relatedType: 'donation',
+        relatedId: donation.id,
+      });
+      return res.json({ message: `Post ${donation.code} approved and published to Available Donations.`, donation: updated });
+    }
+
+    const rejectReason = (reason || '').trim() || 'Rejected during NGO photo review';
+    const updated = await prisma.donation.update({
+      where: { id: donation.id },
+      data: {
+        screeningStatus: 'rejected',
+        screeningReason: rejectReason,
+        status: 'Rejected',
+        statusNote: rejectReason,
+      },
+    });
+    await createNotification({
+      userId: donation.donorId,
+      title: `Donation ${donation.code} rejected`,
+      message: `Your donation ${donation.code} was not approved: ${rejectReason}`,
+      relatedType: 'donation',
+      relatedId: donation.id,
+    });
+    return res.json({ message: `Post ${donation.code} rejected.`, donation: updated });
+  } catch (err) {
+    console.error('NGO review decision error:', err);
+    return res.status(500).json({ error: 'Could not save review decision.' });
+  }
+});
+
+// POST /api/ngo/donations/:id/report-fake
+router.post('/donations/:id/report-fake', async (req, res) => {
+  try {
+    if (req.user.ngoProfile?.verificationStatus !== 'approved') {
+      return res.status(403).json({ error: 'Only verified NGOs can report fake posts.' });
+    }
+    const { reason } = req.body || {};
+    const donation = await prisma.donation.findUnique({ where: { id: req.params.id } });
+    if (!donation) {
+      return res.status(404).json({ error: 'Donation not found.' });
+    }
+
+    const ngoName = req.user.ngoProfile.ngoName;
+    const reportReason = (reason || '').trim() || `Reported as fake/misleading food photo by ${ngoName}`;
+    const repCount = await prisma.reportIssue.count();
+    const repCode = `REP-${1001 + repCount}`;
+
+    await prisma.reportIssue.create({
+      data: {
+        code: repCode,
+        reportedById: req.user.id,
+        donationId: donation.id,
+        type: 'Fake / Misleading Photo',
+        description: reportReason,
+        status: 'Open',
+      },
+    });
+
+    const updated = await prisma.donation.update({
+      where: { id: donation.id },
+      data: {
+        screeningStatus: 'rejected',
+        screeningReason: reportReason,
+        status: 'Rejected',
+        statusNote: reportReason,
+      },
+    });
+
+    await createNotification({
+      userId: donation.donorId,
+      title: `Donation ${donation.code} flagged for review`,
+      message: `Your donation ${donation.code} was removed after being reported: ${reportReason}`,
+      relatedType: 'donation',
+      relatedId: donation.id,
+    });
+
+    return res.json({
+      message: `Reported ${donation.code} as a fake post (${repCode}) and removed it from listings.`,
+      donation: updated,
+    });
+  } catch (err) {
+    console.error('Report fake post error:', err);
+    return res.status(500).json({ error: 'Could not submit fake post report.' });
+  }
+});
+
+// POST /api/ngo/donations/:id/confirm-food
+router.post('/donations/:id/confirm-food', async (req, res) => {
+  try {
+    const donation = await prisma.donation.findUnique({ where: { id: req.params.id } });
+    if (!donation || donation.acceptedNgoId !== req.user.id) {
+      return res.status(404).json({ error: 'Pickup donation not found.' });
+    }
+    const now = new Date();
+    const updated = await prisma.donation.update({
+      where: { id: donation.id },
+      data: {
+        volunteerConfirmedAt: now,
+        statusNote: 'Food confirmed by volunteer at pickup',
+      },
+    });
+    await createNotification({
+      userId: donation.donorId,
+      title: `Food confirmed for ${donation.code}`,
+      message: `The volunteer confirmed the food condition at pickup for ${donation.code}.`,
+      relatedType: 'donation',
+      relatedId: donation.id,
+    });
+    return res.json({
+      message: `Food confirmed at pickup for ${donation.code}.`,
+      donation: updated,
+    });
+  } catch (err) {
+    console.error('Confirm food error:', err);
+    return res.status(500).json({ error: 'Could not confirm food at pickup.' });
   }
 });
 

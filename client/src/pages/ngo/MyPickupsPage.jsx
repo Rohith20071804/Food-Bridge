@@ -42,6 +42,23 @@ export default function MyPickupsPage() {
     load();
   };
 
+  const confirmFood = async (id) => {
+    const res = await apiRequest(`/api/ngo/donations/${id}/confirm-food`, {
+      method: 'POST',
+    });
+    setFlash(res.message);
+    load();
+  };
+
+  const reportFake = async (id) => {
+    const res = await apiRequest(`/api/ngo/donations/${id}/report-fake`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'Food did not match post at pickup' }),
+    });
+    setFlash(res.message);
+    load();
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
       <h1 className="text-3xl font-bold text-stone-900">My Pickups</h1>
@@ -70,6 +87,16 @@ export default function MyPickupsPage() {
                 <p className="text-sm text-stone-600 mt-1">Pickup: {p.pickupAddress} • Contact: {p.contactPerson} ({p.contactPhone})</p>
               </div>
               <div className="flex flex-wrap gap-2">
+                {['Accepted', 'On the Way'].includes(p.status) && !p.volunteerConfirmedAt && (
+                  <button type="button" onClick={() => confirmFood(p.id)} className="btn-warm py-2 text-xs">
+                    Food confirmed
+                  </button>
+                )}
+                {p.volunteerConfirmedAt && (
+                  <span className="inline-flex items-center px-3 py-1.5 rounded-xl bg-brand-100 text-brand-800 text-xs font-semibold">
+                    ✓ Food confirmed at pickup
+                  </span>
+                )}
                 {p.status === 'Accepted' && (
                   <button type="button" onClick={() => updateStatus(p.id, 'On the Way')} className="btn-primary py-2 text-xs">Mark On the Way</button>
                 )}
@@ -79,6 +106,9 @@ export default function MyPickupsPage() {
                 {p.status === 'Collected' && (
                   <button type="button" onClick={() => updateStatus(p.id, 'Delivered')} className="btn-primary py-2 text-xs">Mark as Delivered</button>
                 )}
+                <button type="button" onClick={() => reportFake(p.id)} className="btn-secondary py-2 text-xs text-red-700">
+                  Report fake post
+                </button>
                 <Link to={`/ngo/donations/${p.id}`} className="btn-secondary py-2 text-xs">View Details</Link>
                 {p.latitude && p.longitude && (
                   <button

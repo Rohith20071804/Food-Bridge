@@ -1,8 +1,10 @@
 const express = require('express');
+const fs = require('node:fs');
 const prisma = require('../prisma');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { upload, handleUploadError } = require('../middleware/upload');
 const { createNotification } = require('../services/notificationService');
+const { screenDonationPhoto } = require('../services/imageScreeningService');
 const {
   sendDonationListedEmail,
   sendDonationInactiveEmail,
@@ -127,11 +129,17 @@ router.post('/donations', upload.single('photo'), handleUploadError, async (req,
     if (!quantity || !String(quantity).trim()) {
       return res.status(400).json({ error: 'Please enter the quantity.' });
     }
+    if (!preparedAt) {
+      return res.status(400).json({ error: 'Please enter the food preparation time.' });
+    }
     if (!safeToEatUntil) {
       return res.status(400).json({ error: 'Please tell us until when the food is safe to eat.' });
     }
     if (!pickupAddress || !pickupAddress.trim()) {
       return res.status(400).json({ error: 'Please add a pickup address.' });
+    }
+    if (!draftMode && !req.file) {
+      return res.status(400).json({ error: 'Please capture a live photo or upload a photo of the food.' });
     }
 
     const prepDate = preparedAt ? new Date(preparedAt) : new Date();
@@ -147,8 +155,39 @@ router.post('/donations', upload.single('photo'), handleUploadError, async (req,
       return res.status(400).json({ error: "The pickup time must be before the food's safe-to-eat time." });
     }
 
+    let screening = {
+      photoSource: req.body.photoSource === 'Live photo' ? 'Live photo' : 'Uploaded photo',
+      aiScore: null,
+      webMatch: 'none',
+      photoHash: null,
+      screeningStatus: 'approved',
+      screeningReason: null,
+    };
+
+    if (!draftMode && req.file) {
+      screening = await screenDonationPhoto({
+        filePath: req.file.path,
+        mimeType: req.file.mimetype,
+        filename: req.file.originalname,
+        photoSource: req.body.photoSource,
+      });
+
+      if (screening.screeningStatus === 'rejected') {
+        try {
+          fs.unlinkSync(req.file.path);
+        } catch {
+          // Ignore cleanup failure
+        }
+        return res.status(422).json({
+          error: screening.screeningReason,
+          screening,
+        });
+      }
+    }
+
     const code = await generateDonationCode();
     const photoPath = req.file ? `/uploads/${req.file.filename}` : null;
+    const isPendingReview = !draftMode && screening.screeningStatus === 'pending_review';
 
     const donation = await prisma.donation.create({
       data: {
@@ -164,6 +203,12 @@ router.post('/donations', upload.single('photo'), handleUploadError, async (req,
         storageCondition: storageCondition || 'Room temperature',
         allergens: allergens || '',
         photoPath,
+        photoSource: req.file ? screening.photoSource : null,
+        aiScore: screening.aiScore,
+        webMatch: screening.webMatch,
+        photoHash: screening.photoHash,
+        screeningStatus: draftMode ? 'approved' : screening.screeningStatus,
+        screeningReason: screening.screeningReason,
         pickupAddress: pickupAddress.trim(),
         pickupArea: (pickupArea || req.user.area || '').trim(),
         pickupPin: (pickupPin || req.user.pinCode || '').trim(),
@@ -177,13 +222,30 @@ router.post('/donations', upload.single('photo'), handleUploadError, async (req,
         specialInstructions: specialInstructions ? specialInstructions.trim() : null,
         safetyChecklistConfirmed: checklistOk,
         isDraft: draftMode,
-        status: 'Pending',
+        status: isPendingReview ? 'Pending Review' : 'Pending',
+        statusNote: isPendingReview ? screening.screeningReason : null,
       },
     });
 
     if (draftMode) {
       return res.status(201).json({
         message: 'Your draft has been saved. You can finish it later.',
+        donation,
+      });
+    }
+
+    if (isPendingReview) {
+      await createNotification({
+        userId: req.user.id,
+        title: `Donation ${donation.code} sent for NGO review`,
+        message: screening.screeningReason,
+        relatedType: 'donation',
+        relatedId: donation.id,
+      });
+      return res.status(201).json({
+        message: screening.screeningReason,
+        pendingReview: true,
+        screening,
         donation,
       });
     }

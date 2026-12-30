@@ -92,6 +92,13 @@ model Donation {
   storageCondition         String
   allergens                String    @default("")
   photoPath                String?
+  photoSource              String?   // "Live photo" | "Uploaded photo"
+  aiScore                  Float?
+  webMatch                 String?   // "none" | "partial" | "full"
+  photoHash                String?
+  screeningStatus          String    @default("approved") // approved | pending_review | rejected
+  screeningReason          String?
+  volunteerConfirmedAt     DateTime?
   pickupAddress            String
   pickupArea               String
   pickupPin                String    @default("")
@@ -205,14 +212,19 @@ model PasswordResetToken {
 }
 
 model CompostRequest {
-  id              String   @id @default(cuid())
-  batchCode       String   @unique
+  id              String    @id @default(cuid())
+  batchCode       String    @unique
   foodDescription String
   weightKg        Float
   area            String
+  latitude        Float?
+  longitude       Float?
   method          String
   contactName     String
   contactPhone    String
-  status          String   @default("Scheduled")
-  createdAt       DateTime @default(now())
+  composterId     String?
+  composterName   String?
+  collectedAt     DateTime?
+  status          String    @default("Scheduled")
+  createdAt       DateTime  @default(now())
 }

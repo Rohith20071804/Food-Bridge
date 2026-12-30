@@ -17,6 +17,8 @@ import LoginPage from './pages/public/LoginPage';
 import DonorRegisterPage from './pages/public/DonorRegisterPage';
 import NgoRegisterPage from './pages/public/NgoRegisterPage';
 import RecipientRegisterPage from './pages/public/RecipientRegisterPage';
+import ComposterRegisterPage from './pages/public/ComposterRegisterPage';
+import ComposterDashboardPage from './pages/composter/ComposterDashboardPage';
 import TrackPage from './pages/public/TrackPage';
 import NotFoundPage from './pages/public/NotFoundPage';
 
@@ -32,6 +34,7 @@ import NgoDashboardPage from './pages/ngo/NgoDashboardPage';
 import AvailableDonationsPage from './pages/ngo/AvailableDonationsPage';
 import MyPickupsPage from './pages/ngo/MyPickupsPage';
 import NgoRequestsPage from './pages/ngo/NgoRequestsPage';
+import NgoPhotoReviewPage from './pages/ngo/NgoPhotoReviewPage';
 import NgoVerificationPage from './pages/ngo/NgoVerificationPage';
 import NgoProfilePage from './pages/ngo/NgoProfilePage';
 
@@ -71,6 +74,7 @@ export default function App() {
             <Route path="/register/donor" element={<DonorRegisterPage />} />
             <Route path="/register/ngo" element={<NgoRegisterPage />} />
             <Route path="/register/recipient" element={<RecipientRegisterPage />} />
+            <Route path="/register/composter" element={<ComposterRegisterPage />} />
             <Route path="/track" element={<TrackPage />} />
             <Route path="/track/:donationId" element={<TrackPage />} />
 
@@ -86,6 +90,7 @@ export default function App() {
             <Route path="/ngo/donations/:id" element={<ProtectedRoute role="ngo"><DonationDetailsPage /></ProtectedRoute>} />
             <Route path="/ngo/pickups" element={<ProtectedRoute role="ngo"><MyPickupsPage /></ProtectedRoute>} />
             <Route path="/ngo/requests" element={<ProtectedRoute role="ngo"><NgoRequestsPage /></ProtectedRoute>} />
+            <Route path="/ngo/review" element={<ProtectedRoute role="ngo"><NgoPhotoReviewPage /></ProtectedRoute>} />
             <Route path="/ngo/verification" element={<ProtectedRoute role="ngo"><NgoVerificationPage /></ProtectedRoute>} />
             <Route path="/ngo/profile" element={<ProtectedRoute role="ngo"><NgoProfilePage /></ProtectedRoute>} />
 
@@ -94,6 +99,8 @@ export default function App() {
             <Route path="/recipient/requests" element={<ProtectedRoute role="recipient"><MyRequestsPage /></ProtectedRoute>} />
             <Route path="/recipient/nearby-help" element={<ProtectedRoute role="recipient"><NearbyHelpPage /></ProtectedRoute>} />
             <Route path="/recipient/profile" element={<ProtectedRoute role="recipient"><RecipientProfilePage /></ProtectedRoute>} />
+
+            <Route path="/composter/dashboard" element={<ProtectedRoute role="composter"><ComposterDashboardPage /></ProtectedRoute>} />
 
             <Route path="/admin/overview" element={<ProtectedRoute role="admin"><AdminOverviewPage /></ProtectedRoute>} />
             <Route path="/admin/ngo-verification" element={<ProtectedRoute role="admin"><AdminNgoListPage /></ProtectedRoute>} />

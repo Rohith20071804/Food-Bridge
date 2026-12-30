@@ -1,5 +1,6 @@
 const express = require('express');
 const crypto = require('node:crypto');
+const { checkSightengineAi } = require('../services/imageScreeningService');
 
 const router = express.Router();
 
@@ -76,14 +77,62 @@ const FOOD_PROFILES = [
   },
 ];
 
+function checkPhotoAuthenticity(authenticity, fileName = '') {
+  if (!authenticity || authenticity.isLiveCapture) {
+    return { isAuthenticPhoto: true, authenticityReason: '' };
+  }
+
+  const snapMarkers = Array.isArray(authenticity.snapchatMarkers) ? authenticity.snapchatMarkers : [];
+  const aiMarkers = Array.isArray(authenticity.aiMarkers) ? authenticity.aiMarkers : [];
+  const lowerName = String(fileName || authenticity.fileName || '').toLowerCase();
+  const hasSnapName = ['snapchat', 'snap-', 'snap_', 'sc_'].some((kw) => lowerName.includes(kw));
+
+  if (snapMarkers.length > 0 || hasSnapName) {
+    return {
+      isAuthenticPhoto: false,
+      blockedStatus: 'Snapchat Blocked',
+      authenticityReason: 'Snapchat photo detected. Please use Open Camera or upload a camera, WhatsApp, or real photo instead.',
+    };
+  }
+
+  if (aiMarkers.length > 0) {
+    return {
+      isAuthenticPhoto: false,
+      blockedStatus: 'Fake / AI / Google Image Blocked',
+      authenticityReason: `AI or web/Google image signature detected (${aiMarkers.join(', ')}). Please use Open Camera for a live photo or upload an original camera/WhatsApp photo.`,
+    };
+  }
+
+  if (authenticity.isExactAiDimension && !authenticity.hasCameraExif) {
+    return {
+      isAuthenticPhoto: false,
+      blockedStatus: 'Fake / AI Image Blocked',
+      authenticityReason: `AI-generated image dimensions (${authenticity.width}x${authenticity.height}) with no camera EXIF detected. Please upload a real photo or use Open Camera.`,
+    };
+  }
+
+  if (!authenticity.hasCameraExif && !authenticity.isWhatsApp) {
+    return {
+      isAuthenticPhoto: false,
+      blockedStatus: 'Fake / Web Image Blocked',
+      authenticityReason: 'No camera EXIF metadata found (typical of Google Images or AI-generated images). Use Open Camera for a live photo, or upload an original camera / WhatsApp photo.',
+    };
+  }
+
+  return { isAuthenticPhoto: true, authenticityReason: '' };
+}
+
 function buildTimingResult(profile, now = new Date(), source = 'FoodBridge Vision Analyzer', extras = {}) {
+  const isAuthenticPhoto = extras.isAuthenticPhoto !== undefined ? extras.isAuthenticPhoto : true;
   const isFood = extras.isFood !== undefined ? extras.isFood : true;
-  if (!isFood) {
+  if (!isAuthenticPhoto || !isFood) {
     return {
       source,
-      isFood: false,
+      isAuthenticPhoto,
+      authenticityReason: extras.authenticityReason || '',
+      isFood: isAuthenticPhoto ? false : false,
       freshnessScore: 0,
-      freshnessStatus: 'Not Food',
+      freshnessStatus: !isAuthenticPhoto ? (extras.blockedStatus || 'AI / Snapchat Blocked') : 'Not Food',
       colorAnalysis: extras.colorAnalysis || 'No food colors detected.',
       textureAnalysis: extras.textureAnalysis || 'No recognizable food texture detected.',
       confidence: 0.92,
@@ -96,7 +145,7 @@ function buildTimingResult(profile, now = new Date(), source = 'FoodBridge Visio
       storageCondition: '',
       allergens: [],
       estimatedSafeHours: 0,
-      timingNote: extras.timingNote || 'Please point the camera clearly at food and scan again.',
+      timingNote: extras.authenticityReason || extras.timingNote || 'Please point the camera clearly at food and scan again.',
       preparedAt: '',
       pickupWindowStart: '',
       pickupWindowEnd: '',
@@ -113,6 +162,8 @@ function buildTimingResult(profile, now = new Date(), source = 'FoodBridge Visio
 
   return {
     source,
+    isAuthenticPhoto: true,
+    authenticityReason: extras.authenticityReason || '',
     isFood: true,
     freshnessScore: extras.freshnessScore ?? 88,
     freshnessStatus: extras.freshnessStatus || 'Fresh',
@@ -151,9 +202,100 @@ function evaluateVisualFreshness(visualMetrics, fileName = '') {
     skinToneRatio = 0,
     darkSpoilRatio = 0,
     dullGrayRatio = 0,
+    neutralBgRatio = 0,
     nonFoodCoolRatio = 0,
     faceDetected = false,
+    mlPredictions = null,
   } = visualMetrics;
+
+  // 1. If in-browser MobileNet predictions are available, use them first for food vs non-food!
+  if (Array.isArray(mlPredictions) && mlPredictions.length > 0) {
+    const SPECIFIC_FOOD_KEYWORDS = [
+      'pizza', 'burger', 'cheeseburger', 'sandwich', 'bread', 'loaf', 'bagel', 'croissant', 'pretzel', 'bakery',
+      'banana', 'apple', 'granny smith', 'orange', 'lemon', 'fig', 'pineapple', 'pomegranate', 'strawberry', 'grape',
+      'broccoli', 'cauliflower', 'cabbage', 'cucumber', 'zucchini', 'pepper', 'bell pepper', 'tomato', 'mushroom',
+      'carrot', 'potato', 'corn', 'vegetable', 'fruit', 'salad', 'soup', 'consomme', 'stew', 'curry', 'rice',
+      'biryani', 'pasta', 'spaghetti', 'noodle', 'burrito', 'taco', 'hotdog', 'meat', 'steak', 'meat loaf',
+      'chicken', 'egg', 'omelet', 'cake', 'pie', 'potpie', 'ice cream', 'chocolate', 'cookie', 'biscuit',
+      'cheese', 'milk', 'yogurt', 'guacamole', 'mashed', 'pancake', 'waffle', 'french loaf', 'dough',
+      'doughnut', 'muffin', 'pastry', 'trifle', 'pudding', 'carbonara', 'espresso', 'hot pot',
+    ];
+    const CONTAINER_FOOD_KEYWORDS = ['bowl', 'plate', 'dish', 'meal', 'tray', 'food', 'cup'];
+    const FOOD_KEYWORDS = [...SPECIFIC_FOOD_KEYWORDS, ...CONTAINER_FOOD_KEYWORDS];
+    const NON_FOOD_KEYWORDS = [
+      'person', 'face', 'man', 'woman', 'boy', 'girl', 'suit', 'shirt', 'jersey', 't-shirt', 'lab coat',
+      'fan', 'electric fan', 'ceiling', 'window', 'wall', 'room', 'classroom', 'chair',
+      'laptop', 'computer', 'monitor', 'screen', 'keyboard', 'mouse', 'phone', 'cellular',
+      'glasses', 'sunglasses', 'hair', 'wig', 'book', 'notebook', 'pen', 'car', 'building',
+      'door', 'curtain', 'lamp', 'bed', 'sofa', 'couch', 'backpack', 'bag',
+    ];
+
+    const topJoined = mlPredictions.map((p) => String(p.className || '').toLowerCase()).join(', ');
+    const top1 = mlPredictions[0];
+    const specificPred = mlPredictions.find((p) =>
+      SPECIFIC_FOOD_KEYWORDS.some((kw) => String(p.className || '').toLowerCase().includes(kw))
+    );
+    const containerPred = mlPredictions.find((p) =>
+      CONTAINER_FOOD_KEYWORDS.some((kw) => String(p.className || '').toLowerCase().includes(kw))
+    );
+    const hasFoodHit = Boolean(specificPred || containerPred);
+    const hasStrongNonFood = mlPredictions.some((p) =>
+      NON_FOOD_KEYWORDS.some((kw) => String(p.className || '').toLowerCase().includes(kw))
+    );
+
+    if (!hasFoodHit && (hasStrongNonFood || (top1 && top1.probability > 0.28 && (freshGreenRatio + warmFoodRatio) < 0.25))) {
+      return {
+        isFood: false,
+        freshnessScore: 0,
+        freshnessStatus: 'Not Food',
+        colorAnalysis: `Detected "${top1?.className || 'non-food scene'}" instead of food.`,
+        textureAnalysis: `Vision model identified: ${topJoined}.`,
+        timingNote: 'This looks like a person, room, or non-food object. Please point the camera directly at the food.',
+      };
+    }
+
+    if (hasFoodHit) {
+      const matchedFoodPred = specificPred || containerPred;
+      const cleanLabel = String(matchedFoodPred?.className || top1?.className || 'Food')
+        .split(',')[0]
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+
+      let score = 68;
+      score += Math.min(20, (freshGreenRatio + warmFoodRatio) * 32);
+      score += Math.min(12, textureScore * 22);
+      score -= darkSpoilRatio * 55;
+      score -= dullGrayRatio * 42;
+      const freshnessScore = Math.max(15, Math.min(98, Math.round(score)));
+      let freshnessStatus = 'Fresh';
+      if (freshnessScore < 50) freshnessStatus = 'Not Fresh / Spoiled';
+      else if (freshnessScore < 75) freshnessStatus = 'Consume Soon';
+
+      const isBakery = /bread|loaf|bagel|cake|pie|croissant|bakery|pretzel|cookie|biscuit|pancake|waffle|muffin|pastry|doughnut|chocolate|trifle|pudding/i.test(cleanLabel);
+      const isProduce = !isBakery && (freshGreenRatio > 0.22 || /banana|apple|orange|lemon|fig|strawberry|grape|tomato|broccoli|carrot|potato|salad|fruit|vegetable|cucumber|pepper|mushroom|corn|pineapple|pomegranate|cauliflower|cabbage/i.test(cleanLabel));
+      const isDairy = /milk|cheese|yogurt|ice cream|cream/i.test(cleanLabel);
+      const isNonVeg = /meat|steak|chicken|fish|hotdog|pepperoni/i.test(cleanLabel);
+      const isEgg = /egg|omelet|cake|pancake|waffle|muffin|pastry/i.test(cleanLabel);
+
+      return {
+        isFood: true,
+        detectedFoodName: specificPred ? cleanLabel : '',
+        foodTypeOverride: isNonVeg ? 'Non-vegetarian' : isEgg ? 'Contains egg' : 'Vegetarian',
+        freshnessScore,
+        freshnessStatus,
+        colorAnalysis:
+          freshGreenRatio > 0.18
+            ? `Vibrant natural greens (${Math.round(freshGreenRatio * 100)}%) and healthy brightness indicate fresh produce.`
+            : warmFoodRatio > 0.22
+              ? `Rich warm golden/cooked tones (${Math.round(warmFoodRatio * 100)}%) with low dark-spot ratio.`
+              : `Natural food colors detected for ${cleanLabel}.`,
+        textureAnalysis:
+          textureScore >= 0.24
+            ? `Crisp surface detail (texture index ${textureScore}) indicates intact, fresh food.`
+            : `Soft/smooth surface texture (index ${textureScore}).`,
+        preferredProfileIndex: isProduce ? 2 : isBakery ? 1 : isDairy ? 3 : 0,
+      };
+    }
+  }
 
   const foodColorTotal = freshGreenRatio + warmFoodRatio;
   const lowerName = String(fileName).toLowerCase();
@@ -161,25 +303,29 @@ function evaluateVisualFreshness(visualMetrics, fileName = '') {
     lowerName.includes(w)
   );
 
-  const isTooDark = avgBrightness < 0.08;
-  const isFlatBlank = textureScore < 0.055 && avgSat < 0.14;
-  const isCoolNonFood = nonFoodCoolRatio > 0.42 && foodColorTotal < 0.12;
-  const isPortraitOrSkin = faceDetected || (skinToneRatio > 0.24 && freshGreenRatio < 0.08);
+  const isTooDark = avgBrightness < 0.06;
+  const isFlatBlank = textureScore < 0.045 && avgSat < 0.12;
+  const isCoolNonFood = nonFoodCoolRatio > 0.5 && foodColorTotal < 0.08;
+  const isPortraitOrSkin = faceDetected || (skinToneRatio > 0.24 && freshGreenRatio < 0.08 && warmFoodRatio < 0.15);
+  const isMostlyRoomOrWhite = neutralBgRatio > 0.85 && textureScore < 0.12 && foodColorTotal < 0.05;
+  const insufficientFoodColor = foodColorTotal < 0.02 && textureScore < 0.12;
 
-  if (explicitNonFoodName || isTooDark || isFlatBlank || isCoolNonFood || isPortraitOrSkin) {
+  if (explicitNonFoodName || isTooDark || isFlatBlank || isCoolNonFood || isPortraitOrSkin || isMostlyRoomOrWhite || insufficientFoodColor) {
     return {
       isFood: false,
       freshnessScore: 0,
       freshnessStatus: 'Not Food',
       colorAnalysis: isPortraitOrSkin
         ? 'Skin tones or human portrait detected rather than food.'
-        : isTooDark
-          ? 'Image is too dark to identify food colors.'
-          : isCoolNonFood
-            ? 'Cool blue/violet tones dominate with minimal natural food coloration.'
-            : 'Uniform low-saturation surface detected (resembles wall, paper, or non-food object).',
+        : isMostlyRoomOrWhite || insufficientFoodColor
+          ? 'Mostly neutral walls/room background detected with insufficient food coloration.'
+          : isTooDark
+            ? 'Image is too dark to identify food colors.'
+            : isCoolNonFood
+              ? 'Cool blue/violet tones dominate with minimal natural food coloration.'
+              : 'Uniform low-saturation surface detected (resembles wall, paper, or non-food object).',
       textureAnalysis: isPortraitOrSkin
-        ? 'Portrait/skin surface detected — no plated food, produce, or packaged meal found.'
+        ? 'Portrait/room scene detected — no plated food, produce, or packaged meal found.'
         : isFlatBlank
           ? 'Flat, uniform surface with almost no organic food texture.'
           : 'Surface pattern does not match recognizable cooked meals, produce, or baked goods.',
@@ -234,9 +380,38 @@ function evaluateVisualFreshness(visualMetrics, fileName = '') {
 
 router.post('/scan-food', async (req, res) => {
   try {
-    const { imageBase64, fileName = '', visualMetrics = null } = req.body || {};
+    const { imageBase64, fileName = '', visualMetrics = null, authenticity = null } = req.body || {};
     if (!imageBase64) {
       return res.status(400).json({ error: 'Please capture or upload a food image to scan.' });
+    }
+
+    const authCheck = checkPhotoAuthenticity(authenticity, fileName);
+    if (!authCheck.isAuthenticPhoto) {
+      return res.json(
+        buildTimingResult(FOOD_PROFILES[0], new Date(), 'Authenticity Guard', {
+          isAuthenticPhoto: false,
+          blockedStatus: authCheck.blockedStatus,
+          authenticityReason: authCheck.authenticityReason,
+          isFood: false,
+        })
+      );
+    }
+
+    // If Sightengine API keys are configured, run real AI-image check during scan too
+    if (authenticity && !authenticity.isLiveCapture) {
+      const cleanB64 = imageBase64.replace(/^data:image\/\w+;base64,/, '');
+      const buf = Buffer.from(cleanB64, 'base64');
+      const se = await checkSightengineAi(buf, 'image/jpeg', fileName || 'upload.jpg');
+      if (se.ok && se.aiScore > 0.8) {
+        return res.json(
+          buildTimingResult(FOOD_PROFILES[0], new Date(), 'Sightengine AI Guard', {
+            isAuthenticPhoto: false,
+            blockedStatus: 'AI Image Blocked',
+            authenticityReason: `Sightengine detected AI-generated image (${(se.aiScore * 100).toFixed(0)}%). Only real photos or live camera captures are allowed.`,
+            isFood: false,
+          })
+        );
+      }
     }
 
     const geminiKey = process.env.GEMINI_API_KEY;
@@ -246,7 +421,8 @@ router.post('/scan-food', async (req, res) => {
         const mimeMatch = imageBase64.match(/^data:(image\/\w+);base64,/);
         const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
 
-        const prompt = `Analyze this camera photo for a food donation platform. First determine if it actually shows food (isFood boolean — MUST be false for people, faces, selfies, hands, walls, or non-food objects). Inspect its color and surface texture to judge freshness. Do NOT guess quantity. Return ONLY valid JSON with keys:
+        const prompt = `Analyze this camera photo for a food donation platform. First check if it is a real, authentic camera photo (isAuthenticPhoto boolean — MUST be false for AI-generated images, Google Images/stock photos, watermarks, or screenshots). Second determine if it actually shows food (isFood boolean — MUST be false for people, faces, selfies, hands, walls, or non-food objects). Inspect its color and surface texture to judge freshness. Do NOT guess quantity. Return ONLY valid JSON with keys:
+isAuthenticPhoto (boolean), authenticityReason (string if false, otherwise ""),
 isFood (boolean), freshnessScore (0-100 integer), freshnessStatus (one of: "Fresh","Consume Soon","Not Fresh / Spoiled","Not Food"),
 colorAnalysis (1 sentence describing food colors/browning/vibrancy), textureAnalysis (1 sentence describing crispness/wilting/surface texture),
 foodName (exact dish/food name if isFood is true, otherwise ""), foodCategory (one of: "Cooked Meals","Raw Vegetables or Fruits","Packaged Food","Bakery Items","Dairy","Grains and Pulses","Other"),
@@ -349,14 +525,22 @@ safeHours (number of hours safe to eat from now, between 1 and 72), pickupHours 
     }
 
     return res.json(
-      buildTimingResult(matched, new Date(), 'FoodBridge Vision Analyzer', {
-        ...(visualEval || {}),
-        foodName: keywordMatched ? keywordMatched.foodName : '',
-        detectedVisualType: `${matched.foodCategory} (confirm exact food name below)`,
-        safeHours,
-        pickupHours,
-        timingNote,
-      })
+      buildTimingResult(
+        {
+          ...matched,
+          foodType: visualEval?.foodTypeOverride || matched.foodType,
+        },
+        new Date(),
+        visualEval?.detectedFoodName ? 'MobileNet Vision + Freshness' : 'FoodBridge Vision Analyzer',
+        {
+          ...(visualEval || {}),
+          foodName: visualEval?.detectedFoodName || (keywordMatched ? keywordMatched.foodName : ''),
+          detectedVisualType: visualEval?.detectedFoodName || `${matched.foodCategory} (confirm exact food name below)`,
+          safeHours,
+          pickupHours,
+          timingNote,
+        }
+      )
     );
   } catch (err) {
     console.error('AI scan error:', err);
@@ -512,21 +696,39 @@ const PHRASE_TRANSLATIONS = {
 const LANG_NAMES = {
   en: 'English',
   hi: 'Hindi',
-  es: 'Spanish',
-  fr: 'French',
-  ta: 'Tamil',
   kn: 'Kannada',
-  ar: 'Arabic',
+  ta: 'Tamil',
+  te: 'Telugu',
+  ml: 'Malayalam',
+  mr: 'Marathi',
+  bn: 'Bengali',
+  gu: 'Gujarati',
+  pa: 'Punjabi',
+  or: 'Odia',
+  ur: 'Urdu',
 };
 
 async function translateWithPublicFallback(text, targetLang) {
   try {
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
     const resp = await fetch(url);
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    if (Array.isArray(data?.[0])) {
-      return data[0].map((seg) => seg?.[0] || '').join('');
+    if (resp.ok) {
+      const data = await resp.json();
+      if (Array.isArray(data?.[0])) {
+        const joined = data[0].map((seg) => seg?.[0] || '').join('');
+        if (joined && joined.toLowerCase() !== text.toLowerCase()) return joined;
+      }
+    }
+  } catch {
+    // Fall through to MyMemory
+  }
+  try {
+    const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|${encodeURIComponent(targetLang)}`;
+    const mmResp = await fetch(mmUrl);
+    if (mmResp.ok) {
+      const mmData = await mmResp.json();
+      const translated = mmData?.responseData?.translatedText;
+      if (translated) return translated;
     }
   } catch {
     return null;
