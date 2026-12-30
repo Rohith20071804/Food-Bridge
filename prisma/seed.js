@@ -220,7 +220,24 @@ async function main() {
     });
   }
 
-  console.log('Seed completed: 5 donors, 5 NGOs, 12 donations, 8 recipient requests, 1 admin.');
+  await prisma.user.create({
+    data: {
+      role: 'composter',
+      email: 'sample.composter@example.com',
+      passwordHash: demoPasswordHash,
+      fullName: 'Sample GreenEarth Composter',
+      phone: '+91 00000 40001',
+      address: 'Indiranagar, Bengaluru 560038',
+      area: 'Indiranagar',
+      pinCode: '560038',
+      latitude: 12.9784,
+      longitude: 77.6408,
+      status: 'active',
+      isDemo: true,
+    },
+  });
+
+  console.log('Seed completed: 5 donors, 5 NGOs, 12 donations, 8 recipient requests, 1 composter, 1 admin.');
 }
 
 main()

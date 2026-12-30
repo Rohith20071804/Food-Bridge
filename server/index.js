@@ -58,6 +58,34 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Something went wrong on our side. Please try again soon.' });
 });
 
+async function ensureDemoComposter() {
+  try {
+    const existing = await prisma.user.findUnique({ where: { email: 'sample.composter@example.com' } });
+    if (!existing) {
+      const bcrypt = require('bcryptjs');
+      const passwordHash = await bcrypt.hash('Demo1234', 10);
+      await prisma.user.create({
+        data: {
+          role: 'composter',
+          email: 'sample.composter@example.com',
+          passwordHash,
+          fullName: 'Sample GreenEarth Composter',
+          phone: '+91 00000 40001',
+          address: 'Indiranagar, Bengaluru 560038',
+          area: 'Indiranagar',
+          pinCode: '560038',
+          latitude: 12.9784,
+          longitude: 77.6408,
+          status: 'active',
+          isDemo: true,
+        },
+      });
+    }
+  } catch (err) {
+    console.error('Demo composter ensure failed:', err);
+  }
+}
+
 async function bootstrapDatabase() {
   try {
     const userCount = await prisma.user.count();
@@ -65,6 +93,7 @@ async function bootstrapDatabase() {
       console.log('Empty database detected in server/index.js — seeding demo data...');
       execSync('node prisma/seed.js', { stdio: 'inherit', env: process.env });
     }
+    await ensureDemoComposter();
   } catch {
     try {
       execSync('npx prisma db push --skip-generate', { stdio: 'inherit', env: process.env });
@@ -72,6 +101,7 @@ async function bootstrapDatabase() {
       if (userCount === 0) {
         execSync('node prisma/seed.js', { stdio: 'inherit', env: process.env });
       }
+      await ensureDemoComposter();
     } catch (err) {
       console.error('Database bootstrap failed:', err);
     }
