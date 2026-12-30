@@ -1,9 +1,11 @@
 require('dotenv').config();
+const { execSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 if (!process.env.DATABASE_URL) {
   process.env.DATABASE_URL = `file:${path.join(__dirname, '..', 'prisma', 'dev.db')}`;
 }
+const prisma = require('./prisma');
 const express = require('express');
 const cors = require('cors');
 const { UPLOAD_DIR } = require('./middleware/upload');
@@ -56,7 +58,28 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Something went wrong on our side. Please try again soon.' });
 });
 
-app.listen(PORT, () => {
+async function bootstrapDatabase() {
+  try {
+    const userCount = await prisma.user.count();
+    if (userCount === 0) {
+      console.log('Empty database detected in server/index.js — seeding demo data...');
+      execSync('node prisma/seed.js', { stdio: 'inherit', env: process.env });
+    }
+  } catch {
+    try {
+      execSync('npx prisma db push --skip-generate', { stdio: 'inherit', env: process.env });
+      const userCount = await prisma.user.count();
+      if (userCount === 0) {
+        execSync('node prisma/seed.js', { stdio: 'inherit', env: process.env });
+      }
+    } catch (err) {
+      console.error('Database bootstrap failed:', err);
+    }
+  }
+}
+
+app.listen(PORT, async () => {
   console.log(`FoodBridge API running on http://localhost:${PORT}`);
+  await bootstrapDatabase();
   startExpireJob(60000);
 });
