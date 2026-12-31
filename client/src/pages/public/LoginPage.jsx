@@ -178,34 +178,6 @@ export default function LoginPage() {
                 Forgot password?
               </button>
             </div>
-
-            <div className="pt-3 border-t border-stone-200 space-y-2">
-              <div className="text-xs font-semibold text-stone-500">Quick Demo Fill:</div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {[
-                  { label: 'Donor', r: 'donor', e: 'sample.donor1@example.com', p: 'Demo1234', c: '' },
-                  { label: 'NGO', r: 'ngo', e: 'sample.ngo1@example.com', p: 'Demo1234', c: '' },
-                  { label: 'Recipient', r: 'recipient', e: 'asha.k@example.com', p: 'Demo1234', c: '' },
-                  { label: 'Composter', r: 'composter', e: 'sample.composter@example.com', p: 'Demo1234', c: '' },
-                  { label: 'Admin', r: 'admin', e: 'admin@foodbridge.demo', p: 'Admin1234', c: 'FB-ADMIN-2026' },
-                ].map((d) => (
-                  <button
-                    key={d.label}
-                    type="button"
-                    onClick={() => {
-                      setRole(d.r);
-                      setEmail(d.e);
-                      setPassword(d.p);
-                      setAdminCode(d.c);
-                      setError('');
-                    }}
-                    className="rounded-lg border border-stone-300 bg-stone-50 hover:bg-stone-100 px-2.5 py-1.5 text-xs font-semibold text-stone-800 cursor-pointer"
-                  >
-                    {d.label}
-                  </button>
-                ))}
-              </div>
-            </div>
           </form>
         ) : (
           <form onSubmit={handleForgot} className="mt-6 space-y-4" noValidate>
