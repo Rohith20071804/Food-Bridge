@@ -20,6 +20,7 @@ export default function ComposterDashboardPage() {
     composterCoords: null,
     availableBatches: [],
     myBatches: [],
+    notifications: [],
     summary: { availableCount: 0, claimedCount: 0, collectedCount: 0, totalKgCollected: 0 },
   });
   const [loading, setLoading] = useState(true);
@@ -128,6 +129,38 @@ export default function ComposterDashboardPage() {
 
       {flash && <div role="status" className="rounded-xl bg-brand-50 border border-brand-200 p-4 text-sm text-brand-800 font-medium">{flash}</div>}
       {error && <div role="alert" className="rounded-xl bg-red-50 border border-red-200 p-4 text-sm text-red-800">{error}</div>}
+
+      {data.notifications?.filter((n) => !n.isRead).length > 0 && (
+        <div className="rounded-xl bg-warm-50 border border-warm-200 p-4 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-warm-900">
+              Expired Food Pickup Alerts ({data.notifications.filter((n) => !n.isRead).length} new)
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                await apiRequest('/api/notifications/read-all', { method: 'POST' });
+                setData((prev) => ({
+                  ...prev,
+                  notifications: (prev.notifications || []).map((n) => ({ ...n, isRead: true })),
+                }));
+              }}
+              className="text-xs font-semibold text-warm-800 hover:underline"
+            >
+              Mark all read
+            </button>
+          </div>
+          <ul className="space-y-1 text-xs text-warm-900">
+            {data.notifications
+              .filter((n) => !n.isRead)
+              .map((n) => (
+                <li key={n.id}>
+                  <span className="font-semibold">{n.title}:</span> {n.message}
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
 
       {/* Summary metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

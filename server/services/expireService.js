@@ -42,6 +42,24 @@ function pickNearestCompostHub(area = '') {
   return 'GreenEarth Community Compost Hub';
 }
 
+async function notifyCompostersForBatch(donation, compostBatch) {
+  const composters = await prisma.user.findMany({
+    where: { role: 'composter', status: 'active' },
+    select: { id: true },
+  });
+  await Promise.all(
+    composters.map((c) =>
+      createNotification({
+        userId: c.id,
+        title: `Expired food ready for composting (${compostBatch.batchCode})`,
+        message: `${donation.foodName} (${compostBatch.weightKg} kg) in ${donation.pickupArea || 'Local Hub'} expired before pickup and needs composter pickup.`,
+        relatedType: 'compost',
+        relatedId: compostBatch.id,
+      })
+    )
+  );
+}
+
 async function autoRouteToComposting(donation) {
   const batchCode = `COMP-${donation.code}`;
   const hubName = pickNearestCompostHub(donation.pickupArea);
@@ -49,23 +67,24 @@ async function autoRouteToComposting(donation) {
   const existing = await prisma.compostRequest.findUnique({ where: { batchCode } });
   if (existing) {
     if (existing.status === 'Auto-Scheduled for Composting' || existing.latitude == null) {
-      return prisma.compostRequest.update({
+      const updated = await prisma.compostRequest.update({
         where: { id: existing.id },
         data: {
           method: existing.status === 'Auto-Scheduled for Composting' ? `Auto Composting Pickup — ${hubName}` : existing.method,
-          status: existing.status === 'Auto-Scheduled for Composting' ? 'Auto-Picked Up for Composting' : existing.status,
+          status: existing.status === 'Auto-Scheduled for Composting' ? 'Ready for Composter Pickup' : existing.status,
           latitude: existing.latitude ?? coords.latitude,
           longitude: existing.longitude ?? coords.longitude,
         },
       });
+      return { batch: updated, isNew: false };
     }
-    return existing;
+    return { batch: existing, isNew: false };
   }
 
-  return prisma.compostRequest.create({
+  const created = await prisma.compostRequest.create({
     data: {
       batchCode,
-      foodDescription: `${donation.foodName} (Auto-picked up from expired ${donation.code})`,
+      foodDescription: `${donation.foodName} (Expired before pickup — ${donation.code})`,
       weightKg: estimateWeightKg(donation.quantity, donation.unit),
       area: donation.pickupArea || 'Local Hub',
       latitude: coords.latitude,
@@ -73,9 +92,10 @@ async function autoRouteToComposting(donation) {
       method: `Auto Composting Pickup — ${hubName}`,
       contactName: donation.contactPerson || donation.donor?.fullName || 'Donor',
       contactPhone: donation.contactPhone || donation.donor?.phone || 'N/A',
-      status: 'Auto-Picked Up for Composting',
+      status: 'Ready for Composter Pickup',
     },
   });
+  return { batch: created, isNew: true };
 }
 
 async function expireOverdueDonations() {
@@ -102,37 +122,23 @@ async function expireOverdueDonations() {
       data: {
         status: 'Expired',
         expiredAt: now,
-        statusNote: `Expired before pickup — automatically picked up for composting (${hubName})`,
+        statusNote: `Expired before pickup — composters notified for pickup (${hubName})`,
       },
     });
 
     if (updated.count > 0) {
       count += 1;
-      const compostBatch = await autoRouteToComposting(donation);
+      const { batch: compostBatch } = await autoRouteToComposting(donation);
 
       await createNotification({
         userId: donation.donorId,
-        title: `Donation ${donation.code} expired & picked up for composting`,
-        message: `Your donation ${donation.code} expired before pickup and was automatically picked up for composting by ${hubName} (${compostBatch.batchCode}, ${compostBatch.weightKg} kg).`,
+        title: `Donation ${donation.code} expired & sent to composters`,
+        message: `Your donation ${donation.code} expired before pickup and was automatically routed to composters (${compostBatch.batchCode}, ${compostBatch.weightKg} kg) — no manual action needed.`,
         relatedType: 'donation',
         relatedId: donation.id,
       });
 
-      const composters = await prisma.user.findMany({
-        where: { role: 'composter', status: 'active' },
-        select: { id: true },
-      });
-      await Promise.all(
-        composters.map((c) =>
-          createNotification({
-            userId: c.id,
-            title: `Expired food ready for composting (${compostBatch.batchCode})`,
-            message: `${donation.foodName} (${compostBatch.weightKg} kg) in ${donation.pickupArea || 'Local Hub'} expired before pickup and is ready to collect.`,
-            relatedType: 'compost',
-            relatedId: compostBatch.id,
-          })
-        )
-      );
+      await notifyCompostersForBatch(donation, compostBatch);
       if (donation.donor?.email) {
         await sendDonationInactiveEmail({
           toEmail: donation.donor.email,
@@ -149,7 +155,10 @@ async function expireOverdueDonations() {
     include: { donor: true },
   });
   for (const d of expiredUnrouted) {
-    await autoRouteToComposting(d);
+    const { batch, isNew } = await autoRouteToComposting(d);
+    if (isNew) {
+      await notifyCompostersForBatch(d, batch);
+    }
   }
 
   return count;

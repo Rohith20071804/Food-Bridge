@@ -1,6 +1,7 @@
 const express = require('express');
 const prisma = require('../prisma');
 const { authenticate, requireRole } = require('../middleware/auth');
+const { expireOverdueDonations } = require('../services/expireService');
 
 const router = express.Router();
 
@@ -156,11 +157,12 @@ router.post('/', async (req, res) => {
 // GET /api/composting/composter/dashboard
 router.get('/composter/dashboard', authenticate, requireRole('composter'), async (req, res) => {
   try {
+    await expireOverdueDonations();
     const qLat = req.query.lat !== undefined && req.query.lat !== '' ? Number(req.query.lat) : null;
     const qLng = req.query.lng !== undefined && req.query.lng !== '' ? Number(req.query.lng) : null;
     const userCoords = resolveCoords(qLat ?? req.user.latitude, qLng ?? req.user.longitude, req.user.area);
 
-    const [availableRaw, myRaw] = await Promise.all([
+    const [availableRaw, myRaw, notifications] = await Promise.all([
       prisma.compostRequest.findMany({
         where: {
           composterId: null,
@@ -171,6 +173,11 @@ router.get('/composter/dashboard', authenticate, requireRole('composter'), async
       prisma.compostRequest.findMany({
         where: { composterId: req.user.id },
         orderBy: { createdAt: 'desc' },
+      }),
+      prisma.notification.findMany({
+        where: { userId: req.user.id, relatedType: 'compost' },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
       }),
     ]);
 
@@ -201,6 +208,7 @@ router.get('/composter/dashboard', authenticate, requireRole('composter'), async
       composterCoords: userCoords,
       availableBatches,
       myBatches,
+      notifications,
       summary: {
         availableCount: availableBatches.length,
         claimedCount: myBatches.filter((b) => b.status !== 'Collected for Composting').length,
